@@ -62,11 +62,13 @@ async def main():
     from handlers.auth import setup_auth_handlers
     from handlers.tasks import setup_task_handlers
     from handlers.admin import setup_admin_handlers
+    from handlers.bulk import setup_bulk_handlers
 
     setup_start_handlers(app)
     setup_auth_handlers(app)
     setup_task_handlers(app)
     setup_admin_handlers(app)
+    setup_bulk_handlers(app)
 
     logger.info("Starting Auto Forward Bot...")
 
