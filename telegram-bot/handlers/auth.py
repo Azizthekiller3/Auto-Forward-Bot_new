@@ -69,20 +69,35 @@ def setup_auth_handlers(app: Client):
     @app.on_message(filters.command("cancel") & filters.private)
     async def cancel_handler(client: Client, message: Message):
         user_id = message.from_user.id
+        cancelled = False
+
         if user_id in login_states:
             state = login_states.pop(user_id)
-            # Close temp client if open
             tmp = state.get("client")
             if tmp and tmp.is_connected:
                 try:
                     await tmp.disconnect()
                 except Exception:
                     pass
+            cancelled = True
+
+        # Also clear any in-progress bulk setup state
+        from handlers.bulk import bulk_states
+        if user_id in bulk_states:
+            bulk_states.pop(user_id)
+            cancelled = True
+
+        if cancelled:
             await message.reply("❌ Operation cancelled.")
         else:
             await message.reply("Nothing to cancel.")
 
-    @app.on_message(filters.private & ~filters.command(["start", "help", "login", "logout", "cancel", "addtask", "tasks", "deltask", "pause", "resume", "broadcast", "stats"]))
+    @app.on_message(filters.private & ~filters.command([
+        "start", "help", "login", "logout", "cancel",
+        "addtask", "tasks", "deltask", "pause", "resume",
+        "broadcast", "stats",
+        "bulkforward", "bulkstatus", "stopbulk", "resumebulk",
+    ]))
     async def conversation_handler(client: Client, message: Message):
         user_id = message.from_user.id
 

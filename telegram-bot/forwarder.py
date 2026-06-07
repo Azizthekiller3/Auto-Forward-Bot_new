@@ -1,4 +1,6 @@
 from pyrogram import Client
+from pyrogram.handlers import MessageHandler
+from pyrogram import filters as pyro_filters
 from pyrogram.errors import FloodWait, ChatAdminRequired, ChannelPrivate, UserNotParticipant
 from database import get_forward_tasks, get_session
 from helpers import should_forward
@@ -8,21 +10,22 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Maps: user_id -> list of asyncio.Task
-_running_tasks: dict[int, list] = {}
-
-# Maps: task_id (str) -> asyncio.Task
-_task_handles: dict[str, object] = {}
+# Maps: task_id (str) -> (client, handler_obj, group_int)
+_task_handles: dict[str, tuple] = {}
 
 # Maps: user_id -> Pyrogram Client
 _user_clients: dict[int, Client] = {}
 
 
 async def get_or_create_client(user_id: int, session_string: str) -> Client | None:
+    """Get existing user client or create and start a new one."""
     if user_id in _user_clients:
         c = _user_clients[user_id]
-        if c.is_connected:
-            return c
+        try:
+            if c.is_connected:
+                return c
+        except Exception:
+            pass
     try:
         c = Client(
             f"user_{user_id}",
@@ -69,12 +72,39 @@ async def start_single_task(user_id: int, session_string: str, task: dict):
     filters_cfg = task.get("filters", {})
     no_forward_tag = filters_cfg.get("no_forward_tag", False)
 
+    # Don't double-register
+    if task_id in _task_handles:
+        logger.info(f"Task {task_id} already registered, skipping.")
+        return
+
     client = await get_or_create_client(user_id, session_string)
     if not client:
         logger.warning(f"Could not start task {task_id} — no client")
         return
 
     logger.info(f"Starting forward task {task_id}: {source} -> {dest}")
+
+    # Resolve source chat ID
+    try:
+        if str(source).lstrip("-").isdigit():
+            src_id = int(source)
+        else:
+            chat = await client.get_chat(source)
+            src_id = chat.id
+    except Exception as e:
+        logger.error(f"Cannot resolve source '{source}' for task {task_id}: {e}")
+        return
+
+    # Resolve dest chat ID (for copy calls)
+    try:
+        if str(dest).lstrip("-").isdigit():
+            dst_id = int(dest)
+        else:
+            chat = await client.get_chat(dest)
+            dst_id = chat.id
+    except Exception as e:
+        logger.error(f"Cannot resolve dest '{dest}' for task {task_id}: {e}")
+        return
 
     async def message_handler(c: Client, message):
         try:
@@ -84,74 +114,58 @@ async def start_single_task(user_id: int, session_string: str, task: dict):
             if no_forward_tag:
                 # Copy without the "Forwarded from" tag
                 if message.text:
-                    await c.send_message(dest, message.text)
-                elif message.caption:
-                    if message.photo:
-                        await c.send_photo(dest, message.photo.file_id, caption=message.caption)
-                    elif message.video:
-                        await c.send_video(dest, message.video.file_id, caption=message.caption)
-                    elif message.document:
-                        await c.send_document(dest, message.document.file_id, caption=message.caption)
-                    elif message.audio:
-                        await c.send_audio(dest, message.audio.file_id, caption=message.caption)
-                    elif message.animation:
-                        await c.send_animation(dest, message.animation.file_id, caption=message.caption)
-                    else:
-                        await message.copy(dest)
+                    await c.send_message(dst_id, message.text)
+                elif message.photo:
+                    await c.send_photo(dst_id, message.photo.file_id, caption=message.caption)
+                elif message.video:
+                    await c.send_video(dst_id, message.video.file_id, caption=message.caption)
+                elif message.document:
+                    await c.send_document(dst_id, message.document.file_id, caption=message.caption)
+                elif message.audio:
+                    await c.send_audio(dst_id, message.audio.file_id, caption=message.caption)
+                elif message.animation:
+                    await c.send_animation(dst_id, message.animation.file_id, caption=message.caption)
+                elif message.voice:
+                    await c.send_voice(dst_id, message.voice.file_id, caption=message.caption)
                 else:
-                    await message.copy(dest)
+                    await message.copy(dst_id)
             else:
-                await message.forward(dest)
+                await message.forward(dst_id)
 
         except FloodWait as e:
             logger.warning(f"FloodWait {e.value}s on task {task_id}")
-            await asyncio.sleep(e.value)
+            await asyncio.sleep(e.value + 2)
         except (ChatAdminRequired, ChannelPrivate, UserNotParticipant) as e:
             logger.error(f"Permission error on task {task_id}: {e}")
         except Exception as e:
             logger.error(f"Error forwarding on task {task_id}: {e}")
 
-    # Register a handler scoped to this source chat
     try:
-        from pyrogram import filters as pyro_filters
-
-        # Resolve source chat ID
-        try:
-            if str(source).lstrip("-").isdigit():
-                src_id = int(source)
-            else:
-                chat = await client.get_chat(source)
-                src_id = chat.id
-        except Exception as e:
-            logger.error(f"Cannot resolve source {source} for task {task_id}: {e}")
-            return
-
-        handler = client.add_handler(
-            pyro_filters.chat(src_id),
+        handler_obj = MessageHandler(
             message_handler,
+            pyro_filters.chat(src_id),
         )
-
-        # Store so we can remove later
-        _task_handles[task_id] = (client, handler, src_id)
-
+        group = client.add_handler(handler_obj)
+        _task_handles[task_id] = (client, handler_obj, group)
+        logger.info(f"Task {task_id} handler registered for chat {src_id}")
     except Exception as e:
         logger.error(f"Failed to add handler for task {task_id}: {e}")
 
 
 async def stop_task(task_id: str):
-    """Remove the handler for a specific task."""
-    if task_id in _task_handles:
-        client, handler, src_id = _task_handles.pop(task_id)
-        try:
-            client.remove_handler(*handler)
-        except Exception:
-            pass
-        logger.info(f"Stopped task {task_id}")
+    """Remove the message handler for a specific task."""
+    if task_id not in _task_handles:
+        return
+    client, handler_obj, group = _task_handles.pop(task_id)
+    try:
+        client.remove_handler(handler_obj, group)
+    except Exception as e:
+        logger.debug(f"remove_handler error for task {task_id}: {e}")
+    logger.info(f"Stopped task {task_id}")
 
 
 async def stop_user_tasks(user_id: int):
     """Stop all tasks for a user (e.g., on logout)."""
-    from database import get_forward_tasks
     tasks = await get_forward_tasks(user_id)
     for task in tasks:
         task_id = str(task["_id"])
