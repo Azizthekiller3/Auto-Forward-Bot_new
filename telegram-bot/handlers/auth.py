@@ -95,7 +95,7 @@ def setup_auth_handlers(app: Client):
     @app.on_message(filters.private & ~filters.command([
         "start", "help", "login", "logout", "cancel",
         "addtask", "tasks", "deltask", "pause", "resume",
-        "broadcast", "stats",
+        "broadcast", "stats", "settings",
         "bulkforward", "bulkstatus", "stopbulk", "resumebulk",
     ]))
     async def conversation_handler(client: Client, message: Message):

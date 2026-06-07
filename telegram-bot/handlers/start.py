@@ -39,17 +39,21 @@ HELP_TEXT = """
 • /pause `<task_id>` — Pause a task
 • /resume `<task_id>` — Resume a paused task
 
-**Filtering (set when adding a task):**
-• Keywords — forward only messages containing certain words
-• Media only — forward only messages with media
-• Text only — forward only text messages
-• Remove forward tag — copy & send instead of forwarding (hides source)
-• Block words — skip messages containing certain words
+**Settings & Filters:**
+• /settings — Toggle filters (texts, docs, videos, photos, audios, voices,
+  animations, stickers, polls, skip duplicate, forward tag)
+
+**Bulk Forwarding (copy existing history):**
+• /bulkforward — Copy all files from a source channel
+• /bulkstatus — Check running/saved bulk jobs
+• /stopbulk — Pause a running bulk job (saves position)
+• /resumebulk — Resume from where you stopped
 
 **Tips:**
 • Source/destination can be username, invite link, or numeric ID
 • You must be a member of source and destination chats
 • Bot must be admin in destination channel (if posting there)
+• Skip duplicate (in /settings) prevents re-copying files already forwarded
 """
 
 

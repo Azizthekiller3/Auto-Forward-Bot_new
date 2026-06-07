@@ -63,12 +63,14 @@ async def main():
     from handlers.tasks import setup_task_handlers
     from handlers.admin import setup_admin_handlers
     from handlers.bulk import setup_bulk_handlers
+    from handlers.settings import setup_settings_handlers
 
     setup_start_handlers(app)
     setup_auth_handlers(app)
     setup_task_handlers(app)
     setup_admin_handlers(app)
     setup_bulk_handlers(app)
+    setup_settings_handlers(app)
 
     logger.info("Starting Auto Forward Bot...")
 
@@ -77,6 +79,12 @@ async def main():
         logger.info(f"Bot started: @{me.username} ({me.id})")
 
         if MONGODB_URI and API_ID and API_HASH:
+            try:
+                from database import ensure_duplicate_index
+                await ensure_duplicate_index()
+            except Exception as e:
+                logger.warning(f"Could not create DB indexes: {e}")
+
             try:
                 from forwarder import start_all_tasks
                 await start_all_tasks()

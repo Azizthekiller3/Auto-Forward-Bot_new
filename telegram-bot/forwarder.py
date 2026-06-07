@@ -2,7 +2,7 @@ from pyrogram import Client
 from pyrogram.handlers import MessageHandler
 from pyrogram import filters as pyro_filters
 from pyrogram.errors import FloodWait, ChatAdminRequired, ChannelPrivate, UserNotParticipant
-from database import get_forward_tasks, get_session
+from database import get_forward_tasks, get_session, get_user_settings
 from helpers import should_forward
 from config import API_ID, API_HASH
 import asyncio
@@ -10,7 +10,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-# Maps: task_id (str) -> (client, handler_obj, group_int)
+# Maps: task_id -> (client, handler_obj, group_int)
 _task_handles: dict[str, tuple] = {}
 
 # Maps: user_id -> Pyrogram Client
@@ -86,32 +86,29 @@ async def start_single_task(user_id: int, session_string: str, task: dict):
 
     # Resolve source chat ID
     try:
-        if str(source).lstrip("-").isdigit():
-            src_id = int(source)
-        else:
-            chat = await client.get_chat(source)
-            src_id = chat.id
+        src_id = int(source) if str(source).lstrip("-").isdigit() else (await client.get_chat(source)).id
     except Exception as e:
         logger.error(f"Cannot resolve source '{source}' for task {task_id}: {e}")
         return
 
-    # Resolve dest chat ID (for copy calls)
+    # Resolve dest chat ID
     try:
-        if str(dest).lstrip("-").isdigit():
-            dst_id = int(dest)
-        else:
-            chat = await client.get_chat(dest)
-            dst_id = chat.id
+        dst_id = int(dest) if str(dest).lstrip("-").isdigit() else (await client.get_chat(dest)).id
     except Exception as e:
         logger.error(f"Cannot resolve dest '{dest}' for task {task_id}: {e}")
         return
 
     async def message_handler(c: Client, message):
         try:
-            if not should_forward(message, filters_cfg):
+            # Load fresh user settings each time (so /settings changes take effect)
+            user_settings = await get_user_settings(user_id)
+
+            if not should_forward(message, filters_cfg, user_settings):
                 return
 
-            if no_forward_tag:
+            use_no_tag = no_forward_tag or not user_settings.get("forward_tag", False)
+
+            if use_no_tag:
                 # Copy without the "Forwarded from" tag
                 if message.text:
                     await c.send_message(dst_id, message.text)
@@ -127,6 +124,8 @@ async def start_single_task(user_id: int, session_string: str, task: dict):
                     await c.send_animation(dst_id, message.animation.file_id, caption=message.caption)
                 elif message.voice:
                     await c.send_voice(dst_id, message.voice.file_id, caption=message.caption)
+                elif message.sticker:
+                    await c.send_sticker(dst_id, message.sticker.file_id)
                 else:
                     await message.copy(dst_id)
             else:
@@ -145,8 +144,9 @@ async def start_single_task(user_id: int, session_string: str, task: dict):
             message_handler,
             pyro_filters.chat(src_id),
         )
-        group = client.add_handler(handler_obj)
-        _task_handles[task_id] = (client, handler_obj, group)
+        # add_handler returns (handler, group) — unpack correctly
+        h, g = client.add_handler(handler_obj)
+        _task_handles[task_id] = (client, h, g)
         logger.info(f"Task {task_id} handler registered for chat {src_id}")
     except Exception as e:
         logger.error(f"Failed to add handler for task {task_id}: {e}")
@@ -156,9 +156,9 @@ async def stop_task(task_id: str):
     """Remove the message handler for a specific task."""
     if task_id not in _task_handles:
         return
-    client, handler_obj, group = _task_handles.pop(task_id)
+    client, h, g = _task_handles.pop(task_id)
     try:
-        client.remove_handler(handler_obj, group)
+        client.remove_handler(h, g)
     except Exception as e:
         logger.debug(f"remove_handler error for task {task_id}: {e}")
     logger.info(f"Stopped task {task_id}")

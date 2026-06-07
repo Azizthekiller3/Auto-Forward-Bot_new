@@ -11,7 +11,7 @@ bulk_states: dict[int, dict] = {}
 ALL_COMMANDS = [
     "start", "help", "login", "logout", "cancel",
     "addtask", "tasks", "deltask", "pause", "resume",
-    "broadcast", "stats",
+    "broadcast", "stats", "settings",
     "bulkforward", "bulkstatus", "stopbulk", "resumebulk",
 ]
 
