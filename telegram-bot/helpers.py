@@ -22,8 +22,7 @@ async def resolve_chat(client: Client, chat_id_or_username: str):
             chat_id = int(chat_id_or_username)
         else:
             chat_id = chat_id_or_username
-        chat = await client.get_chat(chat_id)
-        return chat
+        return await client.get_chat(chat_id)
     except Exception as e:
         logger.error(f"resolve_chat error: {e}")
         return None
@@ -63,55 +62,38 @@ def should_forward(message, task_filters: dict, user_settings: dict | None = Non
     """
     Decide if a message should be forwarded.
 
-    task_filters: per-task filter config (keywords, media_only, etc.)
-    user_settings: global per-user settings from /settings panel.
-                   If None, defaults are used (all types enabled).
+    task_filters:  per-task config (keywords, media_only, etc.)
+    user_settings: global per-user settings from /settings panel (all types).
     """
     settings = user_settings or {}
-
-    text = message.text or message.caption or ""
-
-    # ── Global type filters (from /settings) ──────────────────────────────
     media = message.media
 
-    if media == MessageMediaType.DOCUMENT and not settings.get("documents", True):
-        return False
-    if media == MessageMediaType.VIDEO and not settings.get("videos", True):
-        return False
-    if media == MessageMediaType.PHOTO and not settings.get("photos", True):
-        return False
-    if media == MessageMediaType.AUDIO and not settings.get("audios", True):
-        return False
-    if media == MessageMediaType.VOICE and not settings.get("voices", True):
-        return False
-    if media == MessageMediaType.ANIMATION and not settings.get("animations", True):
-        return False
-    if media == MessageMediaType.STICKER and not settings.get("stickers", True):
-        return False
-    if media == MessageMediaType.POLL and not settings.get("polls", True):
-        return False
-    if media is None and message.text:
-        # Text-only message
-        if not settings.get("texts", True):
-            return False
+    # ── Global type filters (from /settings) ──────────────────────────────
+    if media == MessageMediaType.DOCUMENT  and not settings.get("documents",  True): return False
+    if media == MessageMediaType.VIDEO     and not settings.get("videos",     True): return False
+    if media == MessageMediaType.PHOTO     and not settings.get("photos",     True): return False
+    if media == MessageMediaType.AUDIO     and not settings.get("audios",     True): return False
+    if media == MessageMediaType.VOICE     and not settings.get("voices",     True): return False
+    if media == MessageMediaType.ANIMATION and not settings.get("animations", True): return False
+    if media == MessageMediaType.STICKER   and not settings.get("stickers",   True): return False
+    if media == MessageMediaType.POLL      and not settings.get("polls",      True): return False
+    if media is None and message.text and not settings.get("texts", True):           return False
 
     # ── Per-task filters ──────────────────────────────────────────────────
-    keywords = task_filters.get("keywords", [])
-    media_only = task_filters.get("media_only", False)
-    text_only = task_filters.get("text_only", False)
+    text = message.text or message.caption or ""
+    keywords      = task_filters.get("keywords", [])
+    media_only    = task_filters.get("media_only", False)
+    text_only     = task_filters.get("text_only", False)
     blocked_words = task_filters.get("blocked_words", [])
 
-    # Blocked words
     for word in blocked_words:
         if word.lower() in text.lower():
             return False
 
-    # Keyword filter
     if keywords:
         if not any(kw.lower() in text.lower() for kw in keywords):
             return False
 
-    # Media-only filter
     if media_only:
         has_media = any([
             message.photo, message.video, message.document,
@@ -121,7 +103,6 @@ def should_forward(message, task_filters: dict, user_settings: dict | None = Non
         if not has_media:
             return False
 
-    # Text-only filter
     if text_only:
         has_media = any([
             message.photo, message.video, message.document,
@@ -131,3 +112,39 @@ def should_forward(message, task_filters: dict, user_settings: dict | None = Non
             return False
 
     return True
+
+
+def apply_caption(original: str | None, user_settings: dict) -> str | None:
+    """
+    Apply the user's caption settings to a caption string.
+
+    Returns:
+        None      → keep the original caption as-is (don't override)
+        str       → use this string as the new caption (may be empty to strip)
+    """
+    mode = user_settings.get("caption_mode", "keep")
+
+    if mode == "keep":
+        return None  # no override
+
+    if mode == "strip":
+        return ""
+
+    orig = original or ""
+
+    if mode == "prefix":
+        prefix = user_settings.get("caption_prefix", "")
+        if not prefix:
+            return None
+        return f"{prefix}\n{orig}".strip() if orig else prefix
+
+    if mode == "suffix":
+        suffix = user_settings.get("caption_suffix", "")
+        if not suffix:
+            return None
+        return f"{orig}\n{suffix}".strip() if orig else suffix
+
+    if mode == "replace":
+        return user_settings.get("caption_replace", "") or None
+
+    return None  # fallback

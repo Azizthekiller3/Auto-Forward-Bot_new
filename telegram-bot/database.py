@@ -7,19 +7,26 @@ logger = logging.getLogger(__name__)
 _client = None
 _db = None
 
-# Default per-user filter settings
+# Default per-user settings
 DEFAULT_SETTINGS = {
-    "forward_tag": False,   # False = remove forward tag (copy instead of forward)
-    "texts": True,
-    "documents": True,
-    "videos": True,
-    "photos": True,
-    "audios": True,
-    "voices": True,
-    "animations": True,
-    "stickers": True,
+    # ── Filter toggles ─────────────────────────────────────────
+    "forward_tag":    False,   # False = copy (no "Forwarded from" label)
+    "texts":          True,
+    "documents":      True,
+    "videos":         True,
+    "photos":         True,
+    "audios":         True,
+    "voices":         True,
+    "animations":     True,
+    "stickers":       True,
     "skip_duplicate": True,
-    "polls": True,
+    "polls":          True,
+    # ── Caption settings ───────────────────────────────────────
+    # Modes: "keep" | "strip" | "prefix" | "suffix" | "replace"
+    "caption_mode":    "keep",
+    "caption_prefix":  "",
+    "caption_suffix":  "",
+    "caption_replace": "",
 }
 
 
@@ -27,7 +34,16 @@ def get_db():
     global _client, _db
     if _db is None:
         if not MONGODB_URI:
-            raise RuntimeError("MONGODB_URI is not set. Please add it to your environment secrets.")
+            raise RuntimeError(
+                "MONGODB_URI is not set.\n\n"
+                "To add it:\n"
+                "1. Go to https://mongodb.com/cloud/atlas and create a FREE cluster\n"
+                "2. Database Access → Add user with read/write\n"
+                "3. Network Access → Add IP 0.0.0.0/0\n"
+                "4. Connect → Drivers → copy the URI\n"
+                "5. In Replit → Secrets (🔒 left sidebar) → add key MONGODB_URI with your URI\n"
+                "6. Restart the bot"
+            )
         _client = motor.motor_asyncio.AsyncIOMotorClient(MONGODB_URI)
         _db = _client["autoforward"]
     return _db
@@ -153,19 +169,17 @@ async def update_task_status(task_id: str, active: bool):
         return False
 
 
-# ── User settings (global filter toggles) ────────────────────────────────────
+# ── User settings ─────────────────────────────────────────────────────────────
 
 async def get_user_settings(user_id: int) -> dict:
-    """Return the user's current settings, falling back to defaults."""
+    """Return the user's settings merged with defaults (new keys always present)."""
     db = _safe_db()
     if db is None:
         return dict(DEFAULT_SETTINGS)
     doc = await db.user_settings.find_one({"user_id": user_id})
-    if not doc:
-        return dict(DEFAULT_SETTINGS)
-    # Merge with defaults so new keys always appear
     settings = dict(DEFAULT_SETTINGS)
-    settings.update({k: v for k, v in doc.items() if k in DEFAULT_SETTINGS})
+    if doc:
+        settings.update({k: v for k, v in doc.items() if k in DEFAULT_SETTINGS})
     return settings
 
 
@@ -175,6 +189,7 @@ async def set_user_setting(user_id: int, key: str, value):
     if db is None:
         return
     if key not in DEFAULT_SETTINGS:
+        logger.warning(f"Attempt to set unknown setting key: {key}")
         return
     await db.user_settings.update_one(
         {"user_id": user_id},
@@ -186,7 +201,7 @@ async def set_user_setting(user_id: int, key: str, value):
 async def toggle_user_setting(user_id: int, key: str) -> bool:
     """Toggle a boolean setting and return the new value."""
     settings = await get_user_settings(user_id)
-    new_val = not settings.get(key, DEFAULT_SETTINGS.get(key, True))
+    new_val = not bool(settings.get(key, DEFAULT_SETTINGS.get(key, True)))
     await set_user_setting(user_id, key, new_val)
     return new_val
 
@@ -194,7 +209,7 @@ async def toggle_user_setting(user_id: int, key: str) -> bool:
 # ── Skip-duplicate tracking ───────────────────────────────────────────────────
 
 async def ensure_duplicate_index():
-    """Create index on forwarded_ids for fast lookups. Call once on startup."""
+    """Create index on forwarded_ids. Call once on startup."""
     db = _safe_db()
     if db is None:
         return
@@ -205,11 +220,10 @@ async def ensure_duplicate_index():
             background=True,
         )
     except Exception as e:
-        logger.debug(f"Index creation skipped: {e}")
+        logger.debug(f"Index creation note: {e}")
 
 
 async def is_duplicate(job_key: str, file_unique_id: str) -> bool:
-    """Return True if this file was already forwarded in this job."""
     db = _safe_db()
     if db is None:
         return False
@@ -220,7 +234,6 @@ async def is_duplicate(job_key: str, file_unique_id: str) -> bool:
 
 
 async def mark_forwarded(job_key: str, file_unique_id: str):
-    """Record that a file was forwarded so future runs can skip it."""
     db = _safe_db()
     if db is None:
         return
@@ -231,11 +244,10 @@ async def mark_forwarded(job_key: str, file_unique_id: str):
             upsert=True,
         )
     except Exception:
-        pass  # duplicate key error = already marked, ignore
+        pass  # duplicate key = already recorded, safe to ignore
 
 
 async def count_forwarded(job_key: str) -> int:
-    """Return how many unique files have been marked for this job."""
     db = _safe_db()
     if db is None:
         return 0
@@ -245,7 +257,6 @@ async def count_forwarded(job_key: str) -> int:
 # ── Bulk job persistence ──────────────────────────────────────────────────────
 
 async def save_bulk_job(user_id: int, source: str, dest: str, progress: dict):
-    """Upsert a bulk job record so it survives bot restarts."""
     db = _safe_db()
     if db is None:
         return
