@@ -49,3 +49,10 @@ externalPort = 8081
 
 [nix]
 channel = "stable-25_05"
+
+[userenv]
+
+[userenv.shared]
+API_ID = "20659612"
+API_HASH = "9fa7cea4b67d14e83c5d9aa619837089"
+OWNER_ID = "7801305224"
